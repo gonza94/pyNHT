@@ -2,10 +2,12 @@ import numpy as np
 import pytest
 
 from pynht.core.basis import HeadTailBasisConfig, build_head_tail_basis
+from pynht.core.feedback import FlatFeedback
 from pynht.core.impedance import ResistiveWall
 from pynht.core.matrix import build_nht_matrix
 from pynht.solvers.eigensolvers import (
     flatten_operator_tensor,
+    scan_eigenvalues_over_gain,
     scan_eigenvalues_over_kappa,
     solve_eigensystem,
     solve_eigenvalues,
@@ -76,6 +78,24 @@ def test_scan_eigenvalues_over_kappa_shape_and_zero_first_point():
     np.testing.assert_allclose(scan.eigenvalues[0].imag, 0.0)
 
 
+def test_scan_eigenvalues_over_kappa_accepts_fixed_complex_feedback():
+    basis = build_head_tail_basis(
+        np,
+        HeadTailBasisConfig(m_max=0, n_rings=1),
+    )
+    kappas = np.array([0.0])
+
+    scan = scan_eigenvalues_over_kappa(
+        basis,
+        tau=np.array([1.0]),
+        impedance_model=ResistiveWall(RW=1.0),
+        kappas=kappas,
+        feedback_model=FlatFeedback(gain=2.0 + 3.0j),
+    )
+
+    np.testing.assert_allclose(scan.eigenvalues[0], [3.0 - 2.0j])
+
+
 def test_scan_eigenvalues_over_kappa_requires_1d_kappas():
     basis = build_head_tail_basis(np, HeadTailBasisConfig(m_max=1, n_rings=1))
 
@@ -85,4 +105,31 @@ def test_scan_eigenvalues_over_kappa_requires_1d_kappas():
             tau=np.array([1.0]),
             impedance_model=ResistiveWall(RW=1.0),
             kappas=np.zeros((2, 2)),
+        )
+
+
+def test_scan_eigenvalues_over_gain_preserves_complex_gain_values():
+    basis = build_head_tail_basis(
+        np,
+        HeadTailBasisConfig(m_max=0, n_rings=1),
+    )
+    gains = np.array([0.0 + 0.0j, 2.0 + 3.0j])
+
+    scan = scan_eigenvalues_over_gain(
+        basis,
+        gains=gains,
+    )
+
+    np.testing.assert_allclose(scan.gains, gains)
+    assert scan.eigenvalues.shape == (2, basis.size)
+    np.testing.assert_allclose(scan.eigenvalues[:, 0], [0.0, 3.0 - 2.0j])
+
+
+def test_scan_eigenvalues_over_gain_requires_1d_gains():
+    basis = build_head_tail_basis(np, HeadTailBasisConfig(m_max=1, n_rings=1))
+
+    with pytest.raises(ValueError, match="gains must be a 1D array"):
+        scan_eigenvalues_over_gain(
+            basis,
+            gains=np.zeros((2, 2)),
         )

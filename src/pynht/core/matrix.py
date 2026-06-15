@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 
 from pynht.core.basis import diagonal_synchrotron_matrix
+from pynht.core.feedback import FlatFeedback, build_feedback_matrix
 from pynht.core.impedance import (
     ImpedanceScale,
     ResistiveWall,
@@ -16,23 +17,25 @@ from pynht.core.impedance import (
 
 Array = Any
 ImpedanceModel = ThetaWake | ResistiveWall
+FeedbackModel = FlatFeedback
 
 
 @dataclass(frozen=True)
 class NHTMatrixParts:
     """
-    Components of the zero-chromaticity NHT operator.
+    Components of the NHT operator.
 
     Convention
     ----------
     The assembled eigenvalue problem is
 
         q X = M X
-        M = S - i Zhat
+        M = S - i Zhat - i Fhat
 
     where q is the coherent tune shift normalized by Q_s, S is the diagonal
-    synchrotron sideband matrix with entries l, and Zhat is the scaled
-    impedance operator built in impedance.py.
+    synchrotron sideband matrix with entries l, Zhat is the scaled impedance
+    operator built in impedance.py, and Fhat is the gain-scaled feedback
+    operator built in feedback.py.
 
     This module only assembles differentiable physics matrices. It does not
     sort eigenvalues, select unstable modes, classify stability, or track
@@ -41,6 +44,7 @@ class NHTMatrixParts:
 
     synchrotron: np.ndarray
     impedance: np.ndarray
+    feedback: np.ndarray
     operator: np.ndarray
 
 
@@ -59,18 +63,21 @@ def build_nht_matrix(
     tau: Array | None = None,
     impedance_model: ImpedanceModel | None = None,
     scale: ImpedanceScale | None = None,
+    feedback_model: FeedbackModel | None = None,
 ) -> np.ndarray:
     """
-    Assemble the zero-chromaticity single-bunch NHT operator.
+    Assemble the single-bunch NHT operator.
 
     Convention
     ----------
-    This follows the report-notebook sign convention:
+    This follows the report-notebook sign convention, with the currently
+    implemented impedance kernels using their zero-chromaticity form:
 
-        q X = (S - i Zhat) X
+        q X = (S - i Zhat - i Fhat) X
 
     A missing impedance model means the no-wake limit, so M = S. A zero
-    intensity scale, represented by scale.kappa = 0, also gives M = S.
+    intensity scale, represented by scale.kappa = 0, gives no impedance
+    contribution. A missing feedback model means no damper contribution.
 
     Parameters
     ----------
@@ -86,12 +93,16 @@ def build_nht_matrix(
     scale:
         Impedance scaling parameters. Required when impedance_model is
         provided.
+
+    feedback_model:
+        Optional flat-feedback damper model. The feedback gain may be complex.
     """
     parts = build_nht_matrix_parts(
         basis,
         tau=tau,
         impedance_model=impedance_model,
         scale=scale,
+        feedback_model=feedback_model,
     )
     return parts.operator
 
@@ -102,35 +113,38 @@ def build_nht_matrix_parts(
     tau: Array | None = None,
     impedance_model: ImpedanceModel | None = None,
     scale: ImpedanceScale | None = None,
+    feedback_model: FeedbackModel | None = None,
 ) -> NHTMatrixParts:
     """
-    Assemble and return S, Zhat, and M = S - i Zhat.
+    Assemble and return S, Zhat, Fhat, and M = S - i Zhat - i Fhat.
     """
     S = build_synchrotron_operator(basis)
+    Zhat = np.zeros_like(S, dtype=complex)
+    Fhat = np.zeros_like(S, dtype=complex)
 
-    if impedance_model is None:
-        Zhat = np.zeros_like(S, dtype=complex)
-        return NHTMatrixParts(
-            synchrotron=S,
-            impedance=Zhat,
-            operator=S.copy(),
+    if impedance_model is not None:
+        if tau is None:
+            raise ValueError("tau is required when impedance_model is provided.")
+
+        if scale is None:
+            raise ValueError("scale is required when impedance_model is provided.")
+
+        Zhat = build_impedance_matrix(
+            basis=basis,
+            tau=tau,
+            model=impedance_model,
+            scale=scale,
         )
 
-    if tau is None:
-        raise ValueError("tau is required when impedance_model is provided.")
-
-    if scale is None:
-        raise ValueError("scale is required when impedance_model is provided.")
-
-    Zhat = build_impedance_matrix(
-        basis=basis,
-        tau=tau,
-        model=impedance_model,
-        scale=scale,
-    )
+    if feedback_model is not None:
+        Fhat = build_feedback_matrix(
+            basis=basis,
+            model=feedback_model,
+        )
 
     return NHTMatrixParts(
         synchrotron=S,
         impedance=Zhat,
-        operator=S - 1j * Zhat,
+        feedback=Fhat,
+        operator=S - 1j * Zhat - 1j * Fhat,
     )
